@@ -1,10 +1,9 @@
-# Vérification à chaque push / pull request : compilation, tests, clippy.
+# Vérification à la demande (onglet Actions → CI → Run workflow) :
+# compilation, tests, clippy. Rien ne se lance automatiquement.
 name: CI
 
 on:
-  push:
-    branches: [main, master]
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
