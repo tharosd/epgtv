@@ -1,0 +1,71 @@
+# Build Windows : archive .zip Windows (x86_64).
+# Lancement manuel uniquement : onglet Actions → « Build Windows » → Run workflow.
+# - sans « tag » : le fichier est à télécharger dans les « Artifacts » du run ;
+# - avec un tag (ex. v0.2.0) : il est aussi joint à la release GitHub de ce tag
+#   (créée si besoin, sur le commit construit).
+# Équivalent en local : scripts/build.ps1
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la release où joindre le fichier (ex. v0.2.0). Vide : artifact seulement."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -n "${TAG}" ]; then
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Version : ${VERSION}"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilation
+        run: cargo build --release --locked
+
+      - name: Archive
+        run: |
+          mkdir -p "dist/GuideTV"
+          cp target/release/epgtv.exe "dist/GuideTV/GuideTV.exe"
+          cd dist
+          7z a "GuideTV-${VERSION}-windows-x86_64.zip" GuideTV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+      - name: Publication dans la release GitHub
+        if: inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          generate_release_notes: true

@@ -1,0 +1,93 @@
+# Build Linux : AppImage Linux (x86_64).
+# Lancement manuel uniquement : onglet Actions → « Build Linux » → Run workflow.
+# - sans « tag » : le fichier est à télécharger dans les « Artifacts » du run ;
+# - avec un tag (ex. v0.2.0) : il est aussi joint à la release GitHub de ce tag
+#   (créée si besoin, sur le commit construit).
+# Équivalent en local : scripts/build.sh
+name: Build Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la release où joindre le fichier (ex. v0.2.0). Vide : artifact seulement."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (AppImage)
+    # Ubuntu 22.04 : glibc 2.35, l'AppImage tourne aussi sur les distributions plus récentes.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -n "${TAG}" ]; then
+            VERSION="${TAG#v}"
+          else
+            VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Version : ${VERSION}"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libwayland-dev libgl1-mesa-dev desktop-file-utils
+
+      - name: Compilation
+        run: cargo build --release --locked
+
+      - name: Création de l'AppImage
+        run: |
+          APPDIR=AppDir
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/1024x1024/apps"
+          install -m755 target/release/epgtv "$APPDIR/usr/bin/epgtv"
+          install -m644 packaging/linux/epgtv.desktop "$APPDIR/usr/share/applications/epgtv.desktop"
+          install -m644 packaging/linux/epgtv.desktop "$APPDIR/epgtv.desktop"
+          install -m644 assets/icon.png "$APPDIR/usr/share/icons/hicolor/1024x1024/apps/epgtv.png"
+          install -m644 assets/icon.png "$APPDIR/epgtv.png"
+          ln -sf epgtv.png "$APPDIR/.DirIcon"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/epgtv" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          desktop-file-validate "$APPDIR/epgtv.desktop"
+
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          mkdir -p dist
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
+            "$APPDIR" "dist/GuideTV-${VERSION}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+      - name: Publication dans la release GitHub
+        if: inputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: dist/*
+          generate_release_notes: true
