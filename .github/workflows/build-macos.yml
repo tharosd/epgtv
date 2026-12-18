@@ -104,7 +104,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: GuideTV-${{ env.VERSION }}-macos-universal
           path: dist/*.dmg
           if-no-files-found: error
 
