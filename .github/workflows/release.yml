@@ -1,15 +1,20 @@
 # Builds de distribution : Linux (AppImage), Windows (.zip), macOS (.dmg universel).
 #
-# - Lancement manuel (onglet Actions → Release → Run workflow) : les fichiers
-#   sont disponibles en « artifacts » du run.
-# - Push d'un tag vX.Y.Z (ex. `git tag v0.2.0 && git push origin v0.2.0`) :
-#   une release GitHub est créée avec les trois fichiers attachés.
+# Lancement manuel uniquement (onglet Actions → Release → Run workflow) :
+# - sans « tag » : les fichiers sont disponibles en « artifacts » du run ;
+# - avec un tag (ex. v0.2.0) : une release GitHub est en plus créée avec les
+#   trois fichiers attachés, et le tag est posé sur le commit construit.
+# Pour construire en local à la place : scripts/build.sh (macOS, Linux)
+# ou scripts/build.ps1 (Windows).
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de la release à publier (ex. v0.2.0). Vide : artifacts seulement."
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,7 +29,10 @@ jobs:
       - uses: actions/checkout@v4
       - id: v
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          TAG="${{ inputs.tag }}"
+          if [ -n "${TAG}" ]; then
+            VERSION="${TAG#v}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
             VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
@@ -192,7 +200,7 @@ jobs:
 
   release:
     name: Release GitHub
-    if: github.ref_type == 'tag'
+    if: inputs.tag != '' || github.ref_type == 'tag'
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
@@ -205,5 +213,7 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
