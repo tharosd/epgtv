@@ -1,0 +1,209 @@
+# Builds de distribution : Linux (AppImage), Windows (.zip), macOS (.dmg universel).
+#
+# - Lancement manuel (onglet Actions → Release → Run workflow) : les fichiers
+#   sont disponibles en « artifacts » du run.
+# - Push d'un tag vX.Y.Z (ex. `git tag v0.2.0 && git push origin v0.2.0`) :
+#   une release GitHub est créée avec les trois fichiers attachés.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-${GITHUB_SHA::7}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Version : ${VERSION}"
+
+  linux:
+    name: Linux (AppImage)
+    needs: version
+    # Ubuntu 22.04 : glibc 2.35, l'AppImage tourne aussi sur les distributions plus récentes.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libwayland-dev libgl1-mesa-dev desktop-file-utils
+
+      - name: Compilation
+        run: cargo build --release --locked
+
+      - name: Création de l'AppImage
+        run: |
+          APPDIR=AppDir
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/1024x1024/apps"
+          install -m755 target/release/epgtv "$APPDIR/usr/bin/epgtv"
+          install -m644 packaging/linux/epgtv.desktop "$APPDIR/usr/share/applications/epgtv.desktop"
+          install -m644 packaging/linux/epgtv.desktop "$APPDIR/epgtv.desktop"
+          install -m644 assets/icon.png "$APPDIR/usr/share/icons/hicolor/1024x1024/apps/epgtv.png"
+          install -m644 assets/icon.png "$APPDIR/epgtv.png"
+          ln -sf epgtv.png "$APPDIR/.DirIcon"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/epgtv" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          desktop-file-validate "$APPDIR/epgtv.desktop"
+
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          mkdir -p dist
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
+            "$APPDIR" "dist/GuideTV-${VERSION}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilation
+        run: cargo build --release --locked
+
+      - name: Archive
+        run: |
+          mkdir -p "dist/GuideTV"
+          cp target/release/epgtv.exe "dist/GuideTV/GuideTV.exe"
+          cd dist
+          7z a "GuideTV-${VERSION}-windows-x86_64.zip" GuideTV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    name: macOS (universel)
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilation (Apple Silicon + Intel)
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create -output epgtv \
+            target/aarch64-apple-darwin/release/epgtv \
+            target/x86_64-apple-darwin/release/epgtv
+          lipo -info epgtv
+
+      - name: Paquet .app
+        run: |
+          APP="Guide TV.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          install -m755 epgtv "$APP/Contents/MacOS/epgtv"
+
+          # Icône .icns à partir du PNG 1024 px
+          ICONSET=epgtv.iconset
+          mkdir -p "$ICONSET"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+            sips -z $((s*2)) $((s*2)) assets/icon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/epgtv.icns"
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Guide TV</string>
+            <key>CFBundleDisplayName</key><string>Guide TV</string>
+            <key>CFBundleIdentifier</key><string>fr.epgtv.guidetv</string>
+            <key>CFBundleExecutable</key><string>epgtv</string>
+            <key>CFBundleIconFile</key><string>epgtv</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>${MACOSX_DEPLOYMENT_TARGET}</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>LSApplicationCategoryType</key><string>public.app-category.entertainment</string>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$APP/Contents/Info.plist"
+
+          # Signature « ad hoc » (sans compte développeur) : nécessaire sur Apple Silicon.
+          codesign --force --deep --sign - "$APP"
+
+      - name: Image disque .dmg
+        run: |
+          mkdir -p dmg dist
+          cp -R "Guide TV.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Guide TV" -srcfolder dmg -ov -format UDZO \
+            "dist/GuideTV-${VERSION}-macos-universal.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Release GitHub
+    if: github.ref_type == 'tag'
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

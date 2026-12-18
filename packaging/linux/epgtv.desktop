@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Guide TV
+Comment=Programme TV français (TNT et bouquets) sur une timeline
+Exec=epgtv
+Icon=epgtv
+Categories=AudioVideo;Video;TV;
+Terminal=false
+StartupWMClass=epgtv
